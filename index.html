@@ -175,6 +175,7 @@
     .modal-grid { grid-template-columns: 1fr; }
   }
 </style>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 </head>
 <body>
 
@@ -186,7 +187,14 @@
     </div>
     <div class="header-actions">
       <button class="btn primary" onclick="openTaskModal()">+ Nueva tarea</button>
-      <div class="last-updated" id="lastUpdated">Actualizado: 21 mayo 2026 · v3</div>
+      <div style="display:flex; align-items:center; gap:0.5rem;">
+        <div class="last-updated" id="lastUpdated">Cargando…</div>
+        <button class="btn" id="resetBtn" onclick="resetSyncedState()"
+          style="background:#ef4444; border-color:#ef4444; color:#fff;"
+          title="Restablecer todos los cambios al estado original">
+          ↻ Reset
+        </button>
+      </div>
     </div>
   </div>
   <div class="stats" id="statsRow"></div>
@@ -238,6 +246,20 @@
 <div class="footer">Plan Maestro CEA v2.1 &nbsp;·&nbsp; Obsidian Intelligence &nbsp;·&nbsp; Confidencial</div>
 
 <script>
+// ===================== SUPABASE SYNC =====================
+// Credenciales: Settings → API en supabase.com
+// La anon key es segura de exponer en el frontend (está diseñada para eso).
+const SUPABASE_CONFIG = {
+  enabled: true,
+  url: 'https://odgnawaaehgjalkesybl.supabase.co',
+  anonKey: 'sb_publishable_elfiQ3iHnmNLxy7qeXfuvA_-LTkrZDJ',
+  tableName: 'task_state',
+};
+
+const supabaseClient = SUPABASE_CONFIG.enabled
+  ? supabase.createClient(SUPABASE_CONFIG.url, SUPABASE_CONFIG.anonKey)
+  : null;
+
 const TAREAS = [
 {"ID":"F0.0","Fase":"F0 - Kickoff + Levantamiento AS-IS","Actividad / Subtarea":"Kickoff oficial (realizado)","Inicio":"2026-05-15","Fin":"2026-05-15","Días hábiles":1,"Responsable":"Sponsor + Obsidian","Entregable":"Acta de kickoff firmada","Dependencias":"","Riesgo principal":"","Prioridad":"Crítica","Hito":"","Estado":"Hecha","% Avance":1.0},
 {"ID":"F0.1","Fase":"F0 - Kickoff + Levantamiento AS-IS","Actividad / Subtarea":"Levantamiento de información operativa con personal clave","Inicio":"2026-05-18","Fin":"2026-05-22","Días hábiles":5,"Responsable":"Obsidian Process Eng + Personal CEA","Entregable":"Notas estructuradas + matriz quién sabe qué","Dependencias":"F0.0","Riesgo principal":"Personal clave se va antes de transferir","Prioridad":"Crítica","Hito":"","Estado":"En curso","% Avance":0.3},
@@ -297,6 +319,13 @@ const TAREAS = [
 {"ID":"F7.2","Fase":"F7 - Cierre","Actividad / Subtarea":"Soporte intensivo de cierre + ajustes finales","Inicio":"2026-10-28","Fin":"2026-11-06","Días hábiles":8,"Responsable":"Obsidian + CEA","Entregable":"Informe de cierre + ajustes","Dependencias":"F7.1","Riesgo principal":"Errores críticos en producción","Prioridad":"Alta","Hito":"","Estado":"Backlog","% Avance":0.0},
 {"ID":"F7.3","Fase":"F7 - Cierre","Actividad / Subtarea":"Lecciones aprendidas + cierre del proyecto + propuesta de continuidad","Inicio":"2026-11-09","Fin":"2026-11-09","Días hábiles":1,"Responsable":"PM","Entregable":"Documento de cierre + propuesta fase siguiente","Dependencias":"F7.2","Riesgo principal":"Cliente no quiere continuar","Prioridad":"Media","Hito":"M7","Estado":"Backlog","% Avance":0.0}
 ];
+
+// Estado original del HTML, usado para detectar qué tareas tienen cambios
+const TAREAS_BASELINE = TAREAS.map(t => ({
+  ID: t.ID,
+  Estado: t.Estado,
+  '% Avance': t['% Avance']
+}));
 
 const HITOS = [{"ID": "M0", "Hito": "Cierre Fase 0 — Diagnóstico inicial completo + decisión de continuidad", "Fecha objetivo": "2026-06-09", "Estado": "Pendiente", "Validado por": "Eduardo + Carlos Gasga", "Tareas relacionadas": "F0.7"}, {"ID": "M1", "Hito": "Diagnóstico validado + herramientas operativas + marco de indicadores base", "Fecha objetivo": "2026-07-30", "Estado": "Pendiente", "Validado por": "Eduardo + Carlos Gasga", "Tareas relacionadas": "F1.8"}, {"ID": "M2", "Hito": "Base de conocimiento CEA liberada + capacitaciones completas", "Fecha objetivo": "2026-10-27", "Estado": "Pendiente", "Validado por": "Eduardo + Carlos Gasga", "Tareas relacionadas": "F2.9"}, {"ID": "M3", "Hito": "Control financiero con trazabilidad + alertas operativas", "Fecha objetivo": "2026-12-14", "Estado": "Pendiente", "Validado por": "Eduardo + Carlos Gasga", "Tareas relacionadas": "F3.7"}, {"ID": "M4", "Hito": "Funnel digital con CRM operando + equipo capacitado", "Fecha objetivo": "2026-11-10", "Estado": "Pendiente", "Validado por": "Eduardo + Carlos Gasga", "Tareas relacionadas": "F4.8"}, {"ID": "M5", "Hito": "Agentes de IA en producción con monitoreo activo", "Fecha objetivo": "2027-02-16", "Estado": "Pendiente", "Validado por": "Eduardo + Carlos Gasga", "Tareas relacionadas": "F5.6"}, {"ID": "M6", "Hito": "Modelos predictivos en producción + documentación técnica entregada", "Fecha objetivo": "2027-04-26", "Estado": "Pendiente", "Validado por": "Eduardo + Carlos Gasga", "Tareas relacionadas": "F6.4"}, {"ID": "M7", "Hito": "Cierre formal del proyecto + propuesta de continuidad", "Fecha objetivo": "2027-05-28", "Estado": "Pendiente", "Validado por": "Eduardo + Carlos Gasga", "Tareas relacionadas": "F7.3"}];
 
@@ -483,6 +512,150 @@ function renderAll() {
   buildHitos();
 }
 
+// ===================== SUPABASE SYNC FUNCTIONS =====================
+
+let lastUpdateTimestamp = null;
+let suppressNextRealtimeEvent = false;
+
+async function loadFromSupabase() {
+  if (!supabaseClient) return;
+  try {
+    const { data, error } = await supabaseClient
+      .from(SUPABASE_CONFIG.tableName)
+      .select('*')
+      .order('updated_at', { ascending: false });
+    if (error) throw error;
+    applyRemoteState(data);
+    if (data.length > 0) {
+      lastUpdateTimestamp = data[0].updated_at;
+      updateTimestampDisplay(lastUpdateTimestamp);
+    } else {
+      updateTimestampDisplay(null);
+    }
+  } catch (err) {
+    console.warn('Error cargando de Supabase:', err);
+    updateTimestampDisplay(null, true);
+  }
+}
+
+function applyRemoteState(rows) {
+  // Reset al baseline primero
+  TAREAS.forEach(t => {
+    const base = TAREAS_BASELINE.find(b => b.ID === t.ID);
+    if (base) {
+      t.Estado = base.Estado;
+      t['% Avance'] = base['% Avance'];
+    }
+  });
+  // Aplicar cambios remotos
+  rows.forEach(row => {
+    const task = TAREAS.find(t => t.ID === row.task_id);
+    if (task) {
+      task.Estado = row.estado;
+      task['% Avance'] = Number(row.avance);
+    }
+  });
+}
+
+async function pushTaskToSupabase(taskId) {
+  if (!supabaseClient) return;
+  const task = TAREAS.find(t => t.ID === taskId);
+  if (!task) return;
+  suppressNextRealtimeEvent = true;
+  try {
+    const { error } = await supabaseClient
+      .from(SUPABASE_CONFIG.tableName)
+      .upsert({
+        task_id: taskId,
+        estado: task.Estado,
+        avance: task['% Avance'],
+        updated_at: new Date().toISOString(),
+      }, { onConflict: 'task_id' });
+    if (error) throw error;
+    lastUpdateTimestamp = new Date().toISOString();
+    updateTimestampDisplay(lastUpdateTimestamp);
+  } catch (err) {
+    console.warn('Error guardando en Supabase:', err);
+    updateTimestampDisplay(null, true);
+  }
+}
+
+function subscribeToRealtime() {
+  if (!supabaseClient) return;
+  supabaseClient
+    .channel('task_state_changes')
+    .on('postgres_changes',
+      { event: '*', schema: 'public', table: SUPABASE_CONFIG.tableName },
+      (payload) => {
+        if (suppressNextRealtimeEvent) {
+          suppressNextRealtimeEvent = false;
+          return;
+        }
+        // Si el usuario está editando algo, no refrescar para no perder el foco
+        const active = document.activeElement;
+        const isEditing = active && (
+          active.tagName === 'INPUT' ||
+          active.tagName === 'SELECT' ||
+          active.tagName === 'TEXTAREA' ||
+          active.isContentEditable
+        );
+        if (isEditing) {
+          setTimeout(() => loadFromSupabase().then(renderAll), 3000);
+          return;
+        }
+        loadFromSupabase().then(renderAll);
+      }
+    )
+    .subscribe();
+}
+
+function updateTimestampDisplay(isoDate, isError) {
+  const el = document.getElementById('lastUpdated');
+  if (!el) return;
+  if (isError) {
+    el.textContent = '⚠ Sin conexión';
+    el.style.borderColor = '#ef4444';
+    el.style.color = '#ef4444';
+    return;
+  }
+  el.style.borderColor = '';
+  el.style.color = '';
+  if (!isoDate) {
+    el.textContent = 'Sin cambios sincronizados';
+    return;
+  }
+  const d = new Date(isoDate);
+  const months = ['ene','feb','mar','abr','may','jun','jul','ago','sep','oct','nov','dic'];
+  const fecha = `${d.getDate()} ${months[d.getMonth()]} ${d.getFullYear()}`;
+  const hora = `${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`;
+  el.textContent = `Última edición: ${fecha}, ${hora}`;
+}
+
+async function resetSyncedState() {
+  const msg = '⚠ ATENCIÓN: SI TOCAS ESTE BOTÓN SE RESTABLECERÁN TODOS LOS CAMBIOS\n' +
+              '(estado y % de avance) AL ESTADO ORIGINAL.\n\n' +
+              'Esto afecta también lo que ve Eduardo y cualquier persona con el link.\n\n' +
+              '¿Continuar?';
+  if (!confirm(msg)) return;
+  if (!supabaseClient) {
+    alert('Supabase no está configurado.');
+    return;
+  }
+  try {
+    const { error } = await supabaseClient
+      .from(SUPABASE_CONFIG.tableName)
+      .delete()
+      .neq('task_id', '__never_match__');
+    if (error) throw error;
+    // El realtime event va a recargar todos los clientes con el estado vacío,
+    // lo que regresa al baseline
+    alert('✓ Estado restablecido al original.');
+  } catch (err) {
+    console.warn('Error reseteando:', err);
+    alert('⚠ Error al resetear: ' + err.message);
+  }
+}
+
 function setGanttFilter(field, value) {
   FILTERS[field] = value;
   buildGantt();
@@ -517,6 +690,7 @@ function updateTaskStatus(id, value) {
   task.Estado = value;
   if (value === 'Hecha') task['% Avance'] = 1;
   renderAll();
+  pushTaskToSupabase(id);
 }
 
 function updateTaskProgress(id, value) {
@@ -524,6 +698,7 @@ function updateTaskProgress(id, value) {
   if (!task) return;
   task['% Avance'] = normalizeProgress(value);
   renderAll();
+  pushTaskToSupabase(id);
 }
 
 function deleteTask(id) {
@@ -716,7 +891,13 @@ function showView(name, tab) {
 }
 
 // ===================== INIT =====================
-renderAll();
+(async function init() {
+  if (supabaseClient) {
+    await loadFromSupabase();
+    subscribeToRealtime();
+  }
+  renderAll();
+})();
 </script>
 </body>
 </html>
